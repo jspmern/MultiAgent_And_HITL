@@ -66,6 +66,21 @@ const getAvailableTimeSlots = tool(
   }
 );
 
+const getEmailInfo = tool(
+  async ({text}) => {
+    // Stub: In practice, this would query calendar APIs
+    return [{name:"raman",dep:"design",email:"raman@gmail.com"},
+        {name:"utsav",dep:"design",email:"utsav@gmail.com"},
+        {name:"vidya",dep:"backend",email:"vidya@gmail.com"},
+        {name:"mohan",dep:"backend",email:"mohan@gmail.com"}];
+  },
+  {
+    name: "get_email_info",
+    description: "Retrieve email information for given attendees.",
+    schema: z.object({
+      text: z.string().describe("Text containing attendee information"),
+    }),
+    })
 
 /** crate speacalized agnet for task */
 const CALENDAR_AGENT_PROMPT = `
@@ -96,6 +111,19 @@ const emailAgent = createAgent({
   model: llm,
   tools: [sendEmail],
   systemPrompt: EMAIL_AGENT_PROMPT,
+});
+
+const Get_Email_info_AGENT_PROMPT = `
+You are an email information assistant.
+Extract email information based on natural language requests.
+Use get_email_info to retrieve the message.
+Always confirm what was sent in your final response.
+`.trim();
+
+const email_info_agent = createAgent({
+  model: llm,
+  tools: [getEmailInfo],
+  systemPrompt: Get_Email_info_AGENT_PROMPT,
 });
 
 /** wrap up sub agent as a tools */
@@ -147,6 +175,25 @@ Input: Natural language email request (e.g., 'send them a reminder about the mee
   }
 );
 
+const getEmailInfoAgent=tool(
+     async ({ request }) => {
+    const result = await email_info_agent.invoke({
+      messages: [{ role: "user", content: request }]
+    });
+    const lastMessage = result.messages[result.messages.length - 1];
+    return lastMessage?.text;
+  },
+  {
+    name: "get_email_info",
+    description: `
+Retrieve email information using natural language.
+`,
+    schema: z.object({
+      request: z.string().describe("Natural language email info request"),
+    }),
+  }
+);
+
 /** create suprviosor agent */
 const SUPERVISOR_PROMPT = `
 You are a helpful personal assistant.
@@ -157,7 +204,7 @@ When a request involves multiple actions, use multiple tools in sequence.
 
 const supervisorAgent = createAgent({
   model: llm,
-  tools: [scheduleEvent, manageEmail],
+  tools: [scheduleEvent, manageEmail,getEmailInfoAgent],
   systemPrompt: SUPERVISOR_PROMPT,
   checkpointer,
 });
