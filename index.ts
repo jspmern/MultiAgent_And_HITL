@@ -4,6 +4,7 @@ import { MemorySaver } from "@langchain/langgraph";
 import { tool } from "langchain";
 import { z } from "zod";
 import { createAgent } from "langchain";
+import * as readline from 'readline';
 const checkpointer = new MemorySaver();
 
 const llm = new ChatOpenAI({
@@ -161,14 +162,29 @@ const supervisorAgent = createAgent({
   checkpointer,
 });
 
-async function main(){
-const query = "check my slot for next Tuesday and schedule a meeting with the design team at 2pm, then send them a reminder about the meeting";
+async function chat() {
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout
+  });
 
-const respone = await supervisorAgent.invoke({
-  messages: [{ role: "user", content: query }]
-},{configurable:{thread_id: "user-123"}});    
+  function askQuestion(query: string): Promise<string> {
+    return new Promise(resolve => rl.question(query, resolve));
+  }
 
-console.log("Agent Response:", respone.messages[respone.messages.length - 1]?.content);
+  while (true) {
+    const input = await askQuestion("Enter your message (or 'bye' to exit): ");
+    if (input.toLowerCase() === 'bye') {
+      rl.close();
+      process.exit(0);
+    }
+
+    const response = await supervisorAgent.invoke({
+      messages: [{ role: "user", content: input }]
+    }, {configurable:{thread_id: "user-123"}});
+
+    console.log("Agent Response:", response.messages[response.messages.length - 1]?.content);
+  }
 }
 
-main()
+chat();
