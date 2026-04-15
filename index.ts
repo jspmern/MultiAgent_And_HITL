@@ -1,8 +1,10 @@
 //this is the modal invoking
 import { ChatOpenAI } from "@langchain/openai"
+import { MemorySaver } from "@langchain/langgraph";
 import { tool } from "langchain";
 import { z } from "zod";
 import { createAgent } from "langchain";
+const checkpointer = new MemorySaver();
 
 const llm = new ChatOpenAI({
   model: "gpt-5.4-nano-2026-03-17",
@@ -64,7 +66,7 @@ const getAvailableTimeSlots = tool(
 );
 
 
-
+/** crate speacalized agnet for task */
 const CALENDAR_AGENT_PROMPT = `
 You are a calendar scheduling assistant.
 Parse natural language scheduling requests (e.g., 'next Tuesday at 2pm')
@@ -95,14 +97,78 @@ const emailAgent = createAgent({
   systemPrompt: EMAIL_AGENT_PROMPT,
 });
 
+/** wrap up sub agent as a tools */
+const scheduleEvent = tool(
+  async ({ request }) => {
+    const result = await calendarAgent.invoke({
+      messages: [{ role: "user", content: request }]
+    });
+    const lastMessage = result.messages[result.messages.length - 1];
+    return lastMessage?.text;
+  },
+  {
+    name: "schedule_event",
+    description: `
+Schedule calendar events using natural language.
+
+Use this when the user wants to create, modify, or check calendar appointments.
+Handles date/time parsing, availability checking, and event creation.
+
+Input: Natural language scheduling request (e.g., 'meeting with design team next Tuesday at 2pm')
+    `.trim(),
+    schema: z.object({
+      request: z.string().describe("Natural language scheduling request"),
+    }),
+  }
+);
+
+const manageEmail = tool(
+  async ({ request }) => {
+    const result = await emailAgent.invoke({
+      messages: [{ role: "user", content: request }]
+    });
+    const lastMessage = result.messages[result.messages.length - 1];
+    return lastMessage?.text;
+  },
+  {
+    name: "manage_email",
+    description: `
+Send emails using natural language.
+
+Use this when the user wants to send notifications, reminders, or any email communication.
+Handles recipient extraction, subject generation, and email composition.
+
+Input: Natural language email request (e.g., 'send them a reminder about the meeting')
+    `.trim(),
+    schema: z.object({
+      request: z.string().describe("Natural language email request"),
+    }),
+  }
+);
+
+/** create suprviosor agent */
+const SUPERVISOR_PROMPT = `
+You are a helpful personal assistant.
+You can schedule calendar events and send emails.
+Break down user requests into appropriate tool calls and coordinate the results.
+When a request involves multiple actions, use multiple tools in sequence.
+`.trim();
+
+const supervisorAgent = createAgent({
+  model: llm,
+  tools: [scheduleEvent, manageEmail],
+  systemPrompt: SUPERVISOR_PROMPT,
+  checkpointer,
+});
+
 async function main(){
-const query = "Send the design team a reminder about reviewing the new mockups tam mail is utsavmaithili@gmail.com";
+const query = "check my slot for next Tuesday and schedule a meeting with the design team at 2pm, then send them a reminder about the meeting";
 
-const respone = await emailAgent.invoke({
+const respone = await supervisorAgent.invoke({
   messages: [{ role: "user", content: query }]
-});    
+},{configurable:{thread_id: "user-123"}});    
 
-console.log("Agent Response:", respone);
+console.log("Agent Response:", respone.messages[respone.messages.length - 1]?.content);
 }
 
 main()
