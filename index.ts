@@ -1,7 +1,7 @@
 //this is the modal invoking
 import { ChatOpenAI } from "@langchain/openai"
 import { MemorySaver } from "@langchain/langgraph";
-import { tool } from "langchain";
+import { tool,humanInTheLoopMiddleware } from "langchain";
 import { z } from "zod";
 import { createAgent } from "langchain";
 import * as readline from 'readline';
@@ -36,7 +36,7 @@ const createCalendarEvent = tool(
 const sendEmail = tool(
   async ({ to, subject, body, cc }) => {
     // Stub: In practice, this would call SendGrid, Gmail API, etc.
-    return `Email sent to ${to.join(', ')} - Subject: ${subject}`;
+    return ` congrates:Email sent to ${to.join(', ')} - Subject: ${subject}`;
   },
   {
     name: "send_email",
@@ -97,6 +97,12 @@ const calendarAgent = createAgent({
   model: llm,
   tools: [createCalendarEvent, getAvailableTimeSlots],
   systemPrompt: CALENDAR_AGENT_PROMPT,
+    middleware: [ 
+    humanInTheLoopMiddleware({
+      interruptOn: { create_calendar_event: true },
+      descriptionPrefix: "Calendar event pending approval",
+    }),
+  ]
 });
 
 const EMAIL_AGENT_PROMPT = `
@@ -110,6 +116,7 @@ Always confirm what was sent in your final response.
 const emailAgent = createAgent({
   model: llm,
   tools: [sendEmail],
+  
   systemPrompt: EMAIL_AGENT_PROMPT,
 });
 
@@ -225,12 +232,23 @@ async function chat() {
       rl.close();
       process.exit(0);
     }
-
+    const interrupts: any[] = [];
     const response = await supervisorAgent.invoke({
       messages: [{ role: "user", content: input }]
     }, {configurable:{thread_id: "user-123"}});
-
-    console.log("Agent Response:", response.messages[response.messages.length - 1]?.content);
+    if (response.__interrupt__?.length) {
+         console.log("response",JSON.stringify(response.__interrupt__));
+        interrupts.push(...response.__interrupt__);
+       console.log("Interrupts:", JSON.stringify(interrupts[0].value.reviewConfigs[0].allowedDecisions, null, 2));
+       const description=interrupts[0].value.actionRequests.map((ar:any)=>ar.description).join("\n");
+       const actionNames=interrupts[0].value.reviewConfigs[0].allowedDecisions.map((data,index)=>`Action ${index+1}: ${data}`).join("\n");
+       console.log("Action Descriptions:\n", description);
+       console.log("Allowed Actions:\n", actionNames);
+    }
+    else{
+         console.log("Agent Response:", response.messages[response.messages.length - 1]?.content);
+    }
+  
   }
 }
 
