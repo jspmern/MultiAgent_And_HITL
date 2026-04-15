@@ -1,12 +1,11 @@
 //this is the modal invoking
 import { ChatOpenAI } from "@langchain/openai"
-import { MemorySaver } from "@langchain/langgraph";
+import { Command, MemorySaver } from "@langchain/langgraph";
 import { tool,humanInTheLoopMiddleware } from "langchain";
 import { z } from "zod";
 import { createAgent } from "langchain";
 import * as readline from 'readline';
 const checkpointer = new MemorySaver();
-
 const llm = new ChatOpenAI({
   model: "gpt-5.4-nano-2026-03-17",
   temperature: 0,
@@ -85,12 +84,22 @@ const getEmailInfo = tool(
 /** crate speacalized agnet for task */
 const CALENDAR_AGENT_PROMPT = `
 You are a calendar scheduling assistant.
-Parse natural language scheduling requests (e.g., 'next Tuesday at 2pm')
-into proper ISO datetime formats.
-Use get_available_time_slots to check availability when needed.
-If there is no suitable time slot, stop and confirm unavailability in your response.
-Use create_calendar_event to schedule events.
-Always confirm what was scheduled in your final response.
+
+RULES:
+- Always convert natural language into ISO datetime format.
+- Use tools to perform actions.
+
+HUMAN-IN-THE-LOOP RULES:
+- If the action is APPROVED → respond with:
+  "✅ Event scheduled successfully: <short summary>"
+
+- If the action is REJECTED → respond with:
+  "❌ Event creation was rejected by user."
+
+- Do NOT explain internal steps.
+- Keep responses SHORT and CLEAR.
+
+Always confirm final result only.
 `.trim();
 
 const calendarAgent = createAgent({
@@ -203,10 +212,21 @@ Retrieve email information using natural language.
 
 /** create suprviosor agent */
 const SUPERVISOR_PROMPT = `
-You are a helpful personal assistant.
-You can schedule calendar events and send emails.
-Break down user requests into appropriate tool calls and coordinate the results.
-When a request involves multiple actions, use multiple tools in sequence.
+You are a personal assistant.
+
+RULES:
+- Use tools to complete tasks.
+- Keep responses SHORT.
+
+HUMAN-IN-THE-LOOP RULES:
+- If tool execution is approved → show final success message.
+- If rejected → clearly say:
+  "❌ Action rejected by user."
+
+- Do NOT add extra explanation.
+- Do NOT repeat internal reasoning.
+
+Focus only on final outcome.
 `.trim();
 
 const supervisorAgent = createAgent({
@@ -225,25 +245,39 @@ async function chat() {
   function askQuestion(query: string): Promise<string> {
     return new Promise(resolve => rl.question(query, resolve));
   }
-
+   let interrupts: any[] = [];
   while (true) {
     const input = await askQuestion("Enter your message (or 'bye' to exit): ");
     if (input.toLowerCase() === 'bye') {
       rl.close();
       process.exit(0);
     }
-    const interrupts: any[] = [];
-    const response = await supervisorAgent.invoke({
+    console.log("interrupts",JSON.stringify(interrupts));
+    let resume={}
+    if(interrupts.length){
+        console.log('test')
+        const interruptId=interrupts[0].id;
+        const descion= input==="1"?"approve":input==="3"?"reject":"";
+        resume={
+            [interruptId]:{
+                decisions:[{type:descion}]
+            }
+        }
+    }
+    console.log("test2",JSON.stringify(resume),interrupts.length);
+    const response = await supervisorAgent.invoke(Boolean(interrupts.length) ? new Command({ resume }) :{
       messages: [{ role: "user", content: input }]
     }, {configurable:{thread_id: "user-123"}});
+    interrupts = []; // Clear interrupts after processing
     if (response.__interrupt__?.length) {
-         console.log("response",JSON.stringify(response.__interrupt__));
+        // console.log("response",JSON.stringify(response.__interrupt__));
         interrupts.push(...response.__interrupt__);
-       console.log("Interrupts:", JSON.stringify(interrupts[0].value.reviewConfigs[0].allowedDecisions, null, 2));
+       //console.log("Interrupts:", JSON.stringify(interrupts[0].value.reviewConfigs[0].allowedDecisions, null, 2));
        const description=interrupts[0].value.actionRequests.map((ar:any)=>ar.description).join("\n");
        const actionNames=interrupts[0].value.reviewConfigs[0].allowedDecisions.map((data,index)=>`Action ${index+1}: ${data}`).join("\n");
-       console.log("Action Descriptions:\n", description);
-       console.log("Allowed Actions:\n", actionNames);
+       const output=`Descriptions:\n${description}\n\nAllowed Actions:\n${actionNames}`;
+       console.log(output);
+       console.log("resume",resume)
     }
     else{
          console.log("Agent Response:", response.messages[response.messages.length - 1]?.content);
